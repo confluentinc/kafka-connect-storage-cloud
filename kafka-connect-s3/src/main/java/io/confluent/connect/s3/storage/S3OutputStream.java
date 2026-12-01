@@ -291,6 +291,10 @@ public class S3OutputStream extends PositionOutputStream {
     }
   }
 
+  private static String errorCode(S3Exception e) {
+    return e.awsErrorDetails() == null ? null : e.awsErrorDetails().errorCode();
+  }
+
   private class MultipartUpload {
     private final String uploadId;
     private final List<CompletedPart> completedParts;
@@ -383,11 +387,12 @@ public class S3OutputStream extends PositionOutputStream {
               return s3Client.completeMultipartUpload(completeRequestBuilder.build());
             } catch (S3Exception e) {
               log.error("Failed to complete multipart upload of file for bucket '{}'", bucket, e);
+              String code = errorCode(e);
               // There can be cases where the s3 api returns 200 status code, but the error code
               // is set to "PreconditionFailed". We include additional check on error code to
               // capture such cases.
               if (e.statusCode() == PRECONDITION_FAILED_ERROR_CODE
-                  || PRECONDITION_FAILED_ERROR.equals(e.awsErrorDetails().errorCode())) {
+                  || PRECONDITION_FAILED_ERROR.equals(code)) {
                 // Sanity check to double-check file exists in S3 before skipping the offset
                 boolean exists = fileExists();
                 if (exists) {
@@ -398,8 +403,11 @@ public class S3OutputStream extends PositionOutputStream {
               }
               // S3 can answer 200 with an InternalError body when it may have completed the
               // upload; the SDK retry then gets NoSuchUpload. Rewind and rewrite the file.
-              if (NO_SUCH_UPLOAD_ERROR.equals(e.awsErrorDetails().errorCode())) {
-                throw new RetriableException("Multipart upload no longer exists", e);
+              // With a wall-clock partitioner the rewrite can land in a different path and
+              // leave a duplicate file (no loss).
+              if (NO_SUCH_UPLOAD_ERROR.equals(code)) {
+                throw new RetriableException(
+                    "Multipart upload no longer exists, upload id '" + uploadId + "'", e);
               }
               throw e;
             }

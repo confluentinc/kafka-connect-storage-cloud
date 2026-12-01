@@ -275,12 +275,8 @@ public class S3OutputStreamTest extends S3SinkConnectorTestBase {
     assertNull(completeMultipartRequestCaptor.getValue().ifNoneMatch());
   }
 
-  private void commitWithNoSuchUpload(int statusCode) throws IOException {
+  private void commitThrowing(AwsServiceException exception) throws IOException {
     stream = new S3OutputStream(S3_TEST_KEY_NAME, new S3SinkConnectorConfig(super.createProps()), s3Mock);
-
-    AwsServiceException exception = S3Exception.builder().statusCode(statusCode)
-        .awsErrorDetails(AwsErrorDetails.builder().errorCode("NoSuchUpload").build())
-        .build();
 
     when(s3Mock.completeMultipartUpload(any(CompleteMultipartUploadRequest.class))).thenThrow(exception);
     when(s3Mock.createMultipartUpload(any(CreateMultipartUploadRequest.class))).thenReturn(mockCreateMultipartResponse);
@@ -290,18 +286,32 @@ public class S3OutputStreamTest extends S3SinkConnectorTestBase {
   }
 
   // FileExistsException extends RetriableException, so check the exact class.
-  @Test
-  public void testCompleteMultipartUploadThrowsRetriableWhenNoSuchUpload404() {
-    RetriableException e = assertThrows(RetriableException.class, () -> commitWithNoSuchUpload(404));
+  private void assertRetriableNoSuchUpload(int statusCode) {
+    AwsServiceException exception = S3Exception.builder().statusCode(statusCode)
+        .awsErrorDetails(AwsErrorDetails.builder().errorCode("NoSuchUpload").build())
+        .build();
+
+    RetriableException e = assertThrows(RetriableException.class, () -> commitThrowing(exception));
     assertEquals(RetriableException.class, e.getClass());
+    assertTrue(e.getMessage().contains("upload-id-123"));
     verify(s3Mock, never()).headObject(any(HeadObjectRequest.class));
     verify(s3Mock, times(1)).abortMultipartUpload(any(AbortMultipartUploadRequest.class));
   }
 
   @Test
+  public void testCompleteMultipartUploadThrowsRetriableWhenNoSuchUpload404() {
+    assertRetriableNoSuchUpload(404);
+  }
+
+  @Test
   public void testCompleteMultipartUploadThrowsRetriableWhenNoSuchUpload200() {
-    RetriableException e = assertThrows(RetriableException.class, () -> commitWithNoSuchUpload(200));
-    assertEquals(RetriableException.class, e.getClass());
+    assertRetriableNoSuchUpload(200);
+  }
+
+  @Test
+  public void testCompleteMultipartUploadWithoutErrorDetailsThrowsIOException() {
+    AwsServiceException exception = S3Exception.builder().statusCode(400).message("no details").build();
+    assertThrows(IOException.class, () -> commitThrowing(exception));
   }
 
   @Test(expected = IOException.class)

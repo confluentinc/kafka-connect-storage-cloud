@@ -65,12 +65,23 @@ import io.confluent.connect.storage.StorageSinkConnectorConfig;
 import io.confluent.connect.storage.partitioner.PartitionerConfig;
 import io.confluent.connect.storage.partitioner.TimeBasedPartitioner;
 import io.confluent.kafka.serializers.NonRecordContainer;
+import org.mockito.Mockito;
+import software.amazon.awssdk.awscore.exception.AwsErrorDetails;
+import software.amazon.awssdk.awscore.exception.AwsServiceException;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.CompleteMultipartUploadRequest;
+import software.amazon.awssdk.services.s3.model.S3Exception;
 import software.amazon.awssdk.services.s3.model.S3Object;
 
 import static io.confluent.connect.avro.AvroData.AVRO_TYPE_ENUM;
 import static org.apache.kafka.common.utils.Time.SYSTEM;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 
 public class DataWriterAvroTest extends DataWriterTestBase<AvroFormat> {
 
@@ -118,6 +129,22 @@ public class DataWriterAvroTest extends DataWriterTestBase<AvroFormat> {
       }
     };
     format = new AvroFormat(storage);
+  }
+
+  // The first CompleteMultipartUpload throws NoSuchUpload, later calls go to the mock S3.
+  public S3Client setUpWithNoSuchUploadOnFirstComplete() throws Exception {
+    super.setUp();
+
+    S3Client flakyS3Client = mock(S3Client.class, delegatesTo(s3Client));
+    AwsServiceException noSuchUpload = S3Exception.builder().statusCode(404)
+        .awsErrorDetails(AwsErrorDetails.builder().errorCode("NoSuchUpload").build())
+        .build();
+    doThrow(noSuchUpload).doAnswer(delegatesTo(s3Client))
+        .when(flakyS3Client).completeMultipartUpload(any(CompleteMultipartUploadRequest.class));
+
+    storage = new S3Storage(connectorConfig, url, S3_TEST_BUCKET_NAME, flakyS3Client);
+    format = new AvroFormat(storage);
+    return flakyS3Client;
   }
 
   @After
@@ -563,6 +590,65 @@ public class DataWriterAvroTest extends DataWriterTestBase<AvroFormat> {
 
     long[] validOffsets5 = {3, -1};
     verifyOffsets(offsetsToCommit, validOffsets5, context.assignment());
+
+    task.close(context.assignment());
+    task.stop();
+  }
+
+  @Test
+  public void testNoSuchUploadOnCompleteRewindsAndRewritesFile() throws Exception {
+    localProps.put(S3SinkConnectorConfig.FLUSH_SIZE_CONFIG, "1000");
+    localProps.put(
+        S3SinkConnectorConfig.ROTATE_SCHEDULE_INTERVAL_MS_CONFIG,
+        String.valueOf(TimeUnit.HOURS.toMillis(1))
+    );
+    S3Client flakyS3Client = setUpWithNoSuchUploadOnFirstComplete();
+
+    TimeBasedPartitioner<?> partitioner = new TimeBasedPartitioner<>();
+    parsedConfig.put(PartitionerConfig.PARTITION_DURATION_MS_CONFIG, TimeUnit.DAYS.toMillis(1));
+    parsedConfig.put(
+        PartitionerConfig.TIMESTAMP_EXTRACTOR_CLASS_CONFIG,
+        TopicPartitionWriterTest.MockedWallclockTimestampExtractor.class.getName()
+    );
+    partitioner.configure(parsedConfig);
+
+    MockTime time = ((TopicPartitionWriterTest.MockedWallclockTimestampExtractor) partitioner
+        .getTimestampExtractor()).time;
+    time.sleep(SYSTEM.milliseconds());
+
+    List<SinkRecord> sinkRecords = createRecordsWithTimestamp(
+        3,
+        0,
+        Collections.singleton(new TopicPartition(TOPIC, PARTITION)),
+        time
+    );
+
+    task = new S3SinkTask(connectorConfig, context, storage, partitioner, format, time);
+    task.put(sinkRecords);
+
+    // Scheduled rotation commits the file; Complete fails with NoSuchUpload.
+    time.sleep(TimeUnit.HOURS.toMillis(1) + TimeUnit.MINUTES.toMillis(10));
+    task.put(Collections.<SinkRecord>emptyList());
+
+    // The task rewinds to the file's start offset instead of failing, and commits nothing.
+    verifyRawOffsets(context.offsets(), new long[] {0, -1}, context.assignment());
+    verifyOffsets(task.preCommit(null), new long[] {-1, -1}, context.assignment());
+
+    // Redelivered records are written again with a new upload once the backoff expires.
+    task.put(sinkRecords);
+    time.sleep(TimeUnit.MINUTES.toMillis(
+        connectorConfig.getLong(S3SinkConnectorConfig.RETRY_BACKOFF_CONFIG)));
+    task.put(Collections.<SinkRecord>emptyList());
+    time.sleep(TimeUnit.HOURS.toMillis(1) + TimeUnit.MINUTES.toMillis(10));
+    task.put(Collections.<SinkRecord>emptyList());
+
+    verifyOffsets(task.preCommit(null), new long[] {3, -1}, context.assignment());
+    Mockito.verify(flakyS3Client, times(2))
+        .completeMultipartUpload(any(CompleteMultipartUploadRequest.class));
+    long avroFiles = listObjects(S3_TEST_BUCKET_NAME, null, s3Client).stream()
+        .filter(o -> o.key().endsWith(EXTENSION))
+        .count();
+    assertEquals(1, avroFiles);
 
     task.close(context.assignment());
     task.stop();
