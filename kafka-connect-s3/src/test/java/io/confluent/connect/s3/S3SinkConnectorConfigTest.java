@@ -30,6 +30,11 @@ import software.amazon.awssdk.core.client.config.ClientOverrideConfiguration;
 import org.junit.Before;
 import org.junit.Test;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -240,6 +245,57 @@ public class S3SinkConnectorConfigTest extends S3SinkConnectorTestBase {
 
     assertEquals(ACCESS_KEY_VALUE, credentialsProvider.resolveCredentials().accessKeyId());
     assertEquals(SECRET_KEY_VALUE, credentialsProvider.resolveCredentials().secretAccessKey());
+  }
+
+  @Test
+  public void testDefaultCredentialsProviderReloadsRewrittenCredentialsFile() throws Exception {
+    Path credsFile = Files.createTempFile("aws-credentials", "");
+    Path configFile = Files.createTempFile("aws-config", "");
+    String credsProp = "aws.sharedCredentialsFile";
+    String configProp = "aws.configFile";
+    String oldCreds = System.getProperty(credsProp);
+    String oldConfig = System.getProperty(configProp);
+    try {
+      System.setProperty(credsProp, credsFile.toString());
+      System.setProperty(configProp, configFile.toString());
+      writeCredentials(credsFile, "AKIAKEYA", "secretA");
+
+      AwsCredentialsProvider provider =
+          new S3SinkConnectorConfig(properties).getCredentialsProvider();
+      assertEquals("AKIAKEYA", provider.resolveCredentials().accessKeyId());
+
+      writeCredentials(credsFile, "AKIAKEYB", "secretB");
+      Files.setLastModifiedTime(
+          credsFile, FileTime.fromMillis(System.currentTimeMillis() + 10_000));
+      // SDK refreshes the profile file on an interval, so poll.
+      long deadline = System.currentTimeMillis() + 30_000;
+      while (System.currentTimeMillis() < deadline
+          && "AKIAKEYA".equals(provider.resolveCredentials().accessKeyId())) {
+        Thread.sleep(250);
+      }
+      assertEquals("AKIAKEYB", provider.resolveCredentials().accessKeyId());
+      assertEquals("secretB", provider.resolveCredentials().secretAccessKey());
+    } finally {
+      restoreProperty(credsProp, oldCreds);
+      restoreProperty(configProp, oldConfig);
+      Files.deleteIfExists(credsFile);
+      Files.deleteIfExists(configFile);
+    }
+  }
+
+  private static void writeCredentials(Path file, String keyId, String secret)
+      throws IOException {
+    String content = "[default]\naws_access_key_id = " + keyId
+        + "\naws_secret_access_key = " + secret + "\n";
+    Files.write(file, content.getBytes(StandardCharsets.UTF_8));
+  }
+
+  private static void restoreProperty(String name, String value) {
+    if (value == null) {
+      System.clearProperty(name);
+    } else {
+      System.setProperty(name, value);
+    }
   }
 
   @Test
