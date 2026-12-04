@@ -34,7 +34,7 @@
 
     <properties>
         <aws.version>1.12.779</aws.version>
-        <aws.v2.version>2.28.23</aws.v2.version>
+        <aws.v2.version>2.59.16</aws.v2.version>
         <s3mock.version>0.2.5</s3mock.version>
         <kafka.connect.maven.plugin.version>0.11.1</kafka.connect.maven.plugin.version>
         <formatters.version>0.2.2</formatters.version>
