@@ -72,6 +72,10 @@
         <zookeeper.version>3.8.4</zookeeper.version>
         <dnsjava.version>3.6.1</dnsjava.version>
         <commons.lang3.version>3.18.0</commons.lang3.version>
+        <!-- Overrides the netty-bom version imported by the parent. Keeps all netty artifacts on one line. -->
+        <netty.version>4.2.18.Final</netty.version>
+        <bouncycastle.jdk18.version>1.85</bouncycastle.jdk18.version>
+        <aircompressor.version>2.0.3</aircompressor.version>
     </properties>
 
     <repositories>
@@ -107,9 +111,9 @@
                 <version>0.9.4</version>
             </dependency>
             <dependency>
-                <groupId>io.netty</groupId>
-                <artifactId>netty-codec-http2</artifactId>
-                <version>4.2.5.Final</version>
+                <groupId>io.airlift</groupId>
+                <artifactId>aircompressor</artifactId>
+                <version>${aircompressor.version}</version>
             </dependency>
         </dependencies>
     </dependencyManagement>
@@ -118,7 +122,6 @@
         <dependency>
             <groupId>io.netty</groupId>
             <artifactId>netty-codec-http2</artifactId>
-            <version>4.2.5.Final</version>
         </dependency>
         <dependency>
             <groupId>org.apache.httpcomponents</groupId>
