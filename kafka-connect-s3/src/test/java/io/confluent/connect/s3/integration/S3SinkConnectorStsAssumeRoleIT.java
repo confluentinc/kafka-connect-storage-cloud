@@ -28,6 +28,8 @@ import java.util.List;
 import java.util.Map;
 
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
+import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider;
+import software.amazon.awssdk.auth.credentials.DefaultCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.services.sts.StsClient;
 import software.amazon.awssdk.services.sts.auth.StsAssumeRoleCredentialsProvider;
@@ -127,9 +129,13 @@ public class S3SinkConnectorStsAssumeRoleIT extends BaseConnectorIT {
     String accessKeyId = awsCredentials.get(AWS_ACCESS_KEY_ID_CONFIG);
     String secretAccessKey = awsCredentials.get(AWS_SECRET_ACCESS_KEY_CONFIG);
 
-    AwsBasicCredentials basicCredentials = AwsBasicCredentials.create(accessKeyId, secretAccessKey);
+    // With a key from AWS_CREDENTIALS_PATH, assume the role with that key. Without one (CI assumes
+    // a Semaphore OIDC role), use the default credential chain, which also reads AWS_SESSION_TOKEN.
+    AwsCredentialsProvider baseCredentials = accessKeyId != null && secretAccessKey != null
+        ? StaticCredentialsProvider.create(AwsBasicCredentials.create(accessKeyId, secretAccessKey))
+        : DefaultCredentialsProvider.create();
     StsClientBuilder clientBuilder = StsClient.builder()
-        .credentialsProvider(StaticCredentialsProvider.create(basicCredentials))
+        .credentialsProvider(baseCredentials)
         .region(Region.of(TEST_REGION));
 
     StsAssumeRoleCredentialsProvider stsCredentialsProvider =
